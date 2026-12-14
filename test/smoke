@@ -153,6 +153,9 @@ def text_entry(c):
     return
   clicked = c.call("act", key=search["key"], action="click", box=search["bounds"])
   field = focused_field(c, polls=20)
+  # As omarchy phone does after a press: a search screen still opening drops the first keys.
+  c.call("settle", since=-1, first=0, quiet=1000, timeout=5000)
+  field = focused_field(c) if field else None
   ok("pressing Settings search focuses its field", clicked["ok"] and field, clicked)
   if not field:
     return
@@ -226,8 +229,15 @@ def checks(port, build, secret):
   settings_tree(c)
   reply, changed = changes(c, lambda: c.call("swipe", x1=width // 2, y1=height * 3 // 4, x2=width // 2, y2=height // 4, ms=300))
   ok("swipe scrolls Settings", reply["ok"] and changed, reply)
-  reply, changed = changes(c, lambda: c.call("tap", x=width // 2, y=height // 2))
-  ok("tap opens what it lands on", reply["ok"] and changed, reply)
+  c.call("settle", since=-1, first=0, quiet=1000, timeout=5000)
+  target = next((n for n in c.call("tree").get("nodes", []) if "clickable" in n["flags"]
+                 and height // 4 < (n["bounds"][1] + n["bounds"][3]) // 2 < height * 3 // 4), None)
+  if target:
+    x, y = (target["bounds"][0] + target["bounds"][2]) // 2, (target["bounds"][1] + target["bounds"][3]) // 2
+    reply, changed = changes(c, lambda: c.call("tap", x=x, y=y))
+    ok("tap opens what it lands on", reply["ok"] and changed, reply)
+  else:
+    ok("tap opens what it lands on", False, "Settings listed nothing clickable mid-screen")
 
   text_entry(c)
 
