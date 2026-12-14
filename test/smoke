@@ -220,7 +220,10 @@ def ui_checks(c, height):
     search = next((n for n in (tree or {}).get("nodes", []) if "clickable" in n["flags"]
                    and "search" in (n["id"] + " " + n["text"] + " " + n["desc"]).lower()), None)
     if not search:
-      return False, "Settings showed no search box"
+      seen = tree or {}
+      return False, ("Settings showed no search box", [(w["type"], w["package"], w["title"]) for w in seen.get("windows", [])],
+                     [(n["id"], n["text"], n["desc"], n["flags"]) for n in seen.get("nodes", [])
+                      if "search" in (n["id"] + n["text"] + n["desc"]).lower()][:6])
     c.call("act", key=search["key"], action="click", box=search["bounds"])
     # As omarchy phone does after a press: a search screen still opening drops the first keys.
     if not focused_field(c, polls=20):
