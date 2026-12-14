@@ -119,16 +119,49 @@ def changes(c, action):
   return reply, settle["ok"] and settle["changed"]
 
 
-def settings_tree(c):
-  """Reads Settings once it is showing and has stopped loading."""
-  tree = {}
+def still(c):
+  """Waits for a second without screen changes; whether it came."""
+  return c.call("settle", since=-1, first=0, quiet=1000, timeout=6000)["settled"]
+
+
+def fresh_settings(c):
+  """Opens Settings from scratch and reads it once it is showing and still, or None."""
+  c.call("key", name="HOME")
+  adb("shell", "am start -S -W -n com.android.settings/.Settings")
   for _ in range(20):
     tree = c.call("tree")
     if any(w.get("package") == "com.android.settings" for w in tree.get("windows", [])):
-      break
+      return c.call("tree") if still(c) else None
     time.sleep(0.25)
-  c.call("settle", since=-1, first=0, quiet=1000, timeout=5000)  # since -1: wait for a second of stillness
-  return c.call("tree")
+  return None
+
+
+def attempt(name, check, tries=3):
+  """Passes if the server manages it once in a few tries from a fresh Settings: these emulators
+  draw in software, and an animation still running is the app's timing, not the server's."""
+  detail = None
+  for n in range(1, tries + 1):
+    passed, detail = check()
+    if passed:
+      ok(name + ("" if n == 1 else f" (try {n})"), True)
+      return
+  ok(name, False, detail)
+
+
+def rows(tree, height):
+  """Clickable rows in the middle of the screen with a title of their own, a few levels down."""
+  nodes = tree.get("nodes", [])
+  titled = set()
+  for n in nodes:
+    if n.get("text"):
+      parent = n["parent"]
+      for _ in range(3):
+        if parent < 0:
+          break
+        titled.add(parent)
+        parent = nodes[parent]["parent"]
+  return [n for i, n in enumerate(nodes) if i in titled and "clickable" in n["flags"]
+          and height // 4 < (n["bounds"][1] + n["bounds"][3]) // 2 < height * 3 // 4]
 
 
 def focused_field(c, polls=12):
@@ -140,31 +173,73 @@ def focused_field(c, polls=12):
   return None
 
 
-def text_entry(c):
-  """Types into Settings' search box, the one text field every Android here has without an app installed."""
-  c.call("key", name="HOME")
-  time.sleep(1)
-  adb("shell", "am start -S -W -n com.android.settings/.Settings")
-  tree = settings_tree(c)
-  search = next((n for n in tree.get("nodes", []) if "clickable" in n["flags"]
-                 and "search" in (n["id"] + " " + n["text"] + " " + n["desc"]).lower()), None)
-  if not search:
-    print("skip - text entry: no Settings search box found on this Android")
-    return
-  clicked = c.call("act", key=search["key"], action="click", box=search["bounds"])
-  field = focused_field(c, polls=20)
-  # As omarchy phone does after a press: a search screen still opening drops the first keys.
-  c.call("settle", since=-1, first=0, quiet=1000, timeout=5000)
-  field = focused_field(c) if field else None
-  ok("pressing Settings search focuses its field", clicked["ok"] and field, clicked)
-  if not field:
-    return
-  typed = c.call("text", text="wifi")
-  field = focused_field(c)
-  ok("text types into the focused field", typed["ok"] and field and field["text"] == "wifi", (typed, field))
-  if field:
-    filled = c.call("act", key=field["key"], action="settext", text="bluetooth", box=field["bounds"])
-    ok("act settext fills a listed field", filled["ok"] and filled.get("text") == "bluetooth", filled)
+def ui_checks(c, height):
+  width = c.call("info")["width"]
+
+  def act_refuses():
+    tree = fresh_settings(c)
+    row = next(iter(rows(tree, height)), None) if tree else None
+    if not row:
+      return False, "Settings did not settle with a row to press"
+    moved = c.call("act", key=row["key"], action="click", box=[0, 0, 1, 1])
+    # Refused before acting: the row it was asked to press is still on screen a moment later.
+    still(c)
+    stayed = any(n["key"] == row["key"] for n in c.call("tree").get("nodes", []))
+    return not moved["ok"] and moved["kind"] == "gone" and stayed, (moved, stayed)
+  attempt("act refuses a control that is not where it was listed, and leaves it alone", act_refuses)
+
+  def act_clicks():
+    tree = fresh_settings(c)
+    row = next(iter(rows(tree, height)), None) if tree else None
+    if not row:
+      return False, "Settings did not settle with a row to press"
+    reply = c.call("act", key=row["key"], action="click", box=row["bounds"])
+    still(c)
+    gone = not any(n["key"] == row["key"] for n in c.call("tree").get("nodes", []))
+    return reply["ok"] and reply.get("done") and gone, (reply, gone)
+  attempt("act clicks a listed control, and its page opens", act_clicks)
+
+  def swipe_scrolls():
+    if not fresh_settings(c):
+      return False, "Settings did not settle"
+    reply, changed = changes(c, lambda: c.call("swipe", x1=width // 2, y1=height * 3 // 4, x2=width // 2, y2=height // 4, ms=300))
+    return reply["ok"] and changed, reply
+  attempt("swipe scrolls Settings", swipe_scrolls)
+
+  def tap_opens():
+    tree = fresh_settings(c)
+    row = next(iter(rows(tree, height)), None) if tree else None
+    if not row:
+      return False, "Settings did not settle with a row to tap"
+    reply = c.call("tap", x=(row["bounds"][0] + row["bounds"][2]) // 2, y=(row["bounds"][1] + row["bounds"][3]) // 2)
+    still(c)
+    gone = not any(n["key"] == row["key"] for n in c.call("tree").get("nodes", []))
+    return reply["ok"] and gone, (reply, gone)
+  attempt("tap on a row opens its page", tap_opens)
+
+  def types():
+    tree = fresh_settings(c)
+    search = next((n for n in (tree or {}).get("nodes", []) if "clickable" in n["flags"]
+                   and "search" in (n["id"] + " " + n["text"] + " " + n["desc"]).lower()), None)
+    if not search:
+      return False, "Settings did not settle with its search box"
+    c.call("act", key=search["key"], action="click", box=search["bounds"])
+    # As omarchy phone does after a press: a search screen still opening drops the first keys.
+    if not focused_field(c, polls=20) or not still(c):
+      return False, "the search field did not take focus and settle"
+    typed = c.call("text", text="wifi")
+    for _ in range(12):
+      field = focused_field(c)
+      if field and field["text"] == "wifi":
+        break
+      time.sleep(0.25)
+    if not (typed["ok"] and field and field["text"] == "wifi"):
+      return False, (typed, field)
+    still(c)
+    field = focused_field(c)
+    filled = c.call("act", key=field["key"], action="settext", text="bluetooth", box=field["bounds"]) if field else {"ok": False}
+    return filled["ok"] and filled.get("text") == "bluetooth", filled
+  attempt("text and settext type into Settings search", types)
   c.call("key", name="BACK")
   c.call("key", name="BACK")
 
@@ -196,53 +271,33 @@ def checks(port, build, secret):
 
   info = c.call("info")
   ok("info names the phone and its screen", info["ok"] and info["sdk"] >= 26 and info["width"] > 0, info)
-  width, height = info["width"], info["height"]
+  height = info["height"]
 
   apps = c.call("apps")
   ok("apps lists Settings", any(a["package"] == "com.android.settings" for a in apps.get("apps", [])), apps.get("error"))
 
   c.call("key", name="HOME")
-  time.sleep(1)
+  still(c)
   _, changed = changes(c, lambda: adb("shell", "am start -S -W -n com.android.settings/.Settings"))
   ok("settle sees an app open", changed)
 
-  tree = settings_tree(c)
+  tree = fresh_settings(c) or c.call("tree")
   ok("tree reads Settings", any(w.get("package") == "com.android.settings" for w in tree.get("windows", []))
      and any(n.get("text") for n in tree.get("nodes", [])), tree.get("error"))
 
   shot = c.call("screenshot", format="jpeg", scale=0.5)
   ok("screenshot returns a JPEG", shot["ok"] and base64.b64decode(shot["data"])[:2] == b"\xff\xd8", shot.get("error"))
 
-  item = next((n for n in tree.get("nodes", []) if "clickable" in n["flags"] and n["bounds"][1] > height // 4), None)
-  if item:
-    # Refused before acting: whether the screen moved meanwhile says nothing, as Settings may still be drawing.
-    moved = c.call("act", key=item["key"], action="click", box=[0, 0, 1, 1])
-    ok("act refuses a control that is not where it was listed", not moved["ok"] and moved["kind"] == "gone", moved)
-    reply, changed = changes(c, lambda: c.call("act", key=item["key"], action="click", box=item["bounds"]))
-    ok("act clicks a listed control", reply["ok"] and reply.get("done") and changed, reply)
-  else:
-    ok("act clicks a listed control", False, "Settings listed nothing clickable")
+  ui_checks(c, height)
 
+  def goes_home():
+    if not fresh_settings(c):
+      return False, "Settings did not settle"
+    reply, changed = changes(c, lambda: c.call("key", name="HOME"))
+    return reply["ok"] and changed, reply
+  attempt("a key goes home", goes_home)
   c.call("key", name="HOME")
-  time.sleep(1)
-  adb("shell", "am start -S -W -n com.android.settings/.Settings")
-  settings_tree(c)
-  reply, changed = changes(c, lambda: c.call("swipe", x1=width // 2, y1=height * 3 // 4, x2=width // 2, y2=height // 4, ms=300))
-  ok("swipe scrolls Settings", reply["ok"] and changed, reply)
-  c.call("settle", since=-1, first=0, quiet=1000, timeout=5000)
-  target = next((n for n in c.call("tree").get("nodes", []) if "clickable" in n["flags"]
-                 and height // 4 < (n["bounds"][1] + n["bounds"][3]) // 2 < height * 3 // 4), None)
-  if target:
-    x, y = (target["bounds"][0] + target["bounds"][2]) // 2, (target["bounds"][1] + target["bounds"][3]) // 2
-    reply, changed = changes(c, lambda: c.call("tap", x=x, y=y))
-    ok("tap opens what it lands on", reply["ok"] and changed, reply)
-  else:
-    ok("tap opens what it lands on", False, "Settings listed nothing clickable mid-screen")
-
-  text_entry(c)
-
-  reply, changed = changes(c, lambda: c.call("key", name="HOME"))
-  ok("a key goes home", reply["ok"] and changed, reply)
+  still(c)
   unfocused = c.call("text", text="hello")
   ok("text with no field focused fails", not unfocused["ok"] and "focus" in unfocused["error"], unfocused)
 

@@ -71,4 +71,4 @@ jobs:
         run: test/smoke
       - name: Emulator log
         if: failure()
-        run: tail -n 80 emulator.log
+        run: tail -n 80 emulator.log 2>/dev/null || echo "The emulator never started."
