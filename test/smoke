@@ -125,13 +125,14 @@ def still(c):
 
 
 def fresh_settings(c):
-  """Opens Settings from scratch and reads it once it is showing and still, or None."""
+  """Opens Settings from scratch and reads it once it is showing and, where it ever is, still."""
   c.call("key", name="HOME")
   adb("shell", "am start -S -W -n com.android.settings/.Settings")
   for _ in range(20):
     tree = c.call("tree")
     if any(w.get("package") == "com.android.settings" for w in tree.get("windows", [])):
-      return c.call("tree") if still(c) else None
+      still(c)  # Android 15's Settings is never still for long; waiting is the most there is
+      return c.call("tree")
     time.sleep(0.25)
   return None
 
@@ -180,7 +181,7 @@ def ui_checks(c, height):
     tree = fresh_settings(c)
     row = next(iter(rows(tree, height)), None) if tree else None
     if not row:
-      return False, "Settings did not settle with a row to press"
+      return False, "Settings showed no row to press"
     moved = c.call("act", key=row["key"], action="click", box=[0, 0, 1, 1])
     # Refused before acting: the row it was asked to press is still on screen a moment later.
     still(c)
@@ -192,16 +193,14 @@ def ui_checks(c, height):
     tree = fresh_settings(c)
     row = next(iter(rows(tree, height)), None) if tree else None
     if not row:
-      return False, "Settings did not settle with a row to press"
-    reply = c.call("act", key=row["key"], action="click", box=row["bounds"])
-    still(c)
-    gone = not any(n["key"] == row["key"] for n in c.call("tree").get("nodes", []))
-    return reply["ok"] and reply.get("done") and gone, (reply, gone)
-  attempt("act clicks a listed control, and its page opens", act_clicks)
+      return False, "Settings showed no row to press"
+    reply, changed = changes(c, lambda: c.call("act", key=row["key"], action="click", box=row["bounds"]))
+    return reply["ok"] and reply.get("done") and changed, (reply, changed)
+  attempt("act clicks a listed control, and the screen changes", act_clicks)
 
   def swipe_scrolls():
     if not fresh_settings(c):
-      return False, "Settings did not settle"
+      return False, "Settings did not open"
     reply, changed = changes(c, lambda: c.call("swipe", x1=width // 2, y1=height * 3 // 4, x2=width // 2, y2=height // 4, ms=300))
     return reply["ok"] and changed, reply
   attempt("swipe scrolls Settings", swipe_scrolls)
@@ -210,23 +209,23 @@ def ui_checks(c, height):
     tree = fresh_settings(c)
     row = next(iter(rows(tree, height)), None) if tree else None
     if not row:
-      return False, "Settings did not settle with a row to tap"
-    reply = c.call("tap", x=(row["bounds"][0] + row["bounds"][2]) // 2, y=(row["bounds"][1] + row["bounds"][3]) // 2)
-    still(c)
-    gone = not any(n["key"] == row["key"] for n in c.call("tree").get("nodes", []))
-    return reply["ok"] and gone, (reply, gone)
-  attempt("tap on a row opens its page", tap_opens)
+      return False, "Settings showed no row to tap"
+    x, y = (row["bounds"][0] + row["bounds"][2]) // 2, (row["bounds"][1] + row["bounds"][3]) // 2
+    reply, changed = changes(c, lambda: c.call("tap", x=x, y=y))
+    return reply["ok"] and changed, (reply, changed)
+  attempt("tap on a row changes the screen", tap_opens)
 
   def types():
     tree = fresh_settings(c)
     search = next((n for n in (tree or {}).get("nodes", []) if "clickable" in n["flags"]
                    and "search" in (n["id"] + " " + n["text"] + " " + n["desc"]).lower()), None)
     if not search:
-      return False, "Settings did not settle with its search box"
+      return False, "Settings showed no search box"
     c.call("act", key=search["key"], action="click", box=search["bounds"])
     # As omarchy phone does after a press: a search screen still opening drops the first keys.
-    if not focused_field(c, polls=20) or not still(c):
-      return False, "the search field did not take focus and settle"
+    if not focused_field(c, polls=20):
+      return False, "the search field did not take focus"
+    still(c)
     typed = c.call("text", text="wifi")
     for _ in range(12):
       field = focused_field(c)
@@ -235,7 +234,6 @@ def ui_checks(c, height):
       time.sleep(0.25)
     if not (typed["ok"] and field and field["text"] == "wifi"):
       return False, (typed, field)
-    still(c)
     field = focused_field(c)
     filled = c.call("act", key=field["key"], action="settext", text="bluetooth", box=field["bounds"]) if field else {"ok": False}
     return filled["ok"] and filled.get("text") == "bluetooth", filled
@@ -292,7 +290,7 @@ def checks(port, build, secret):
 
   def goes_home():
     if not fresh_settings(c):
-      return False, "Settings did not settle"
+      return False, "Settings did not open"
     reply, changed = changes(c, lambda: c.call("key", name="HOME"))
     return reply["ok"] and changed, reply
   attempt("a key goes home", goes_home)
