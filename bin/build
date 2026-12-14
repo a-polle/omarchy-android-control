@@ -1,0 +1,17 @@
+#!/bin/bash
+# Builds build/omarchy-android-control.dex. Takes android.jar and d8.jar, or uses the ones bin/fetch-sdk put in sdk/.
+set -euo pipefail
+android_jar=$(realpath "${1:-$(dirname "$0")/../sdk/android-35/android.jar}")
+d8_jar=$(realpath "${2:-$(dirname "$0")/../sdk/android-15/lib/d8.jar}")
+cd "$(dirname "$0")/.."
+
+rm -rf build
+mkdir -p build/classes
+javac --release 17 -Xlint:-options -cp "$android_jar" -d build/classes src/org/omarchy/phone/Server.java
+java -cp "$d8_jar" com.android.tools.r8.D8 --release --min-api 26 --lib "$android_jar" --output build build/classes/org/omarchy/phone/*.class
+mv build/classes.dex build/omarchy-android-control.dex
+
+# A dex app_process can load, with the class the client starts.
+[[ $(head -c 3 build/omarchy-android-control.dex) == dex ]]
+grep -q 'Lorg/omarchy/phone/Server;' build/omarchy-android-control.dex
+echo build/omarchy-android-control.dex

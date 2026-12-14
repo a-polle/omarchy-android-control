@@ -1,0 +1,23 @@
+#!/bin/bash
+# Fetches the two pieces of Google's Android SDK the build needs into sdk/, checking both the
+# archive and the jar taken from it, so a jar already there is trusted only if it is still the same.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+mkdir -p sdk
+cd sdk
+
+fetch() {
+  local zip=$1 zip_sum=$2 member=$3 member_sum=$4
+  if [[ ! -f $member ]] || ! echo "$member_sum  $member" | sha256sum -c --quiet --status; then
+    curl -fsSL --retry 3 -o "$zip" "https://dl.google.com/android/repository/$zip"
+    echo "$zip_sum  $zip" | sha256sum -c --quiet
+    python3 -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extract(sys.argv[2])' "$zip" "$member"
+    rm "$zip"
+  fi
+  echo "$member_sum  $member" | sha256sum -c --quiet
+}
+
+fetch platform-35_r02.zip 0988cacad01b38a18a47bac14a0695f246bc76c1b06c0eeb8eb0dc825ab0c8e0 \
+  android-35/android.jar 4566663c3876e022b4fa4ced8c8697c4ab1688267f090114fd92d027b32e619b
+fetch build-tools_r35_linux.zip bd3a4966912eb8b30ed0d00b0cda6b6543b949d5ffe00bea54c04c81e1561d88 \
+  android-15/lib/d8.jar 305622ad00535684534eb8f742cbf5e628a9abc09d8ea4d39d1babb95bf0cee5

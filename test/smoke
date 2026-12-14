@@ -1,0 +1,249 @@
+#!/usr/bin/env python3
+"""Starts the server on the one phone or emulator adb sees, the way omarchy phone does, and checks
+that it refuses strangers and that each command does what it says. It cannot check the uid
+refusal: everything through adb forward arrives as adbd's own uid.
+
+Usage: test/smoke [build/omarchy-android-control.dex]
+"""
+
+import base64
+import hashlib
+import hmac
+import json
+import secrets
+import socket
+import subprocess
+import sys
+import time
+
+MAIN = "org.omarchy.phone.Server"
+SOCKET = "omarchy-phone"
+REMOTE = "/data/local/tmp/omarchy-android-control-smoke.dex"
+LOG = "/data/local/tmp/omarchy-android-control-smoke.log"
+failures = 0
+
+
+def adb(*args, input=None, check=True):
+  done = subprocess.run(["adb", *args], capture_output=True, text=True, timeout=120, input=input,
+                        stdin=None if input is not None else subprocess.DEVNULL)
+  if check and done.returncode != 0:
+    sys.exit(f"adb {' '.join(args)} failed: {(done.stderr or done.stdout).strip()}")
+  return done.stdout
+
+
+def ok(name, passed, detail=""):
+  global failures
+  print(("ok - " if passed else "not ok - ") + name + ("" if passed or not detail else f": {detail}"))
+  failures += not passed
+
+
+def proof(secret, side, nonce):
+  return hmac.new(secret.encode(), f"{side}:{nonce}".encode(), hashlib.sha256).hexdigest()
+
+
+class Connection:
+  def __init__(self, port):
+    self.sock = socket.create_connection(("127.0.0.1", port), timeout=10)
+    self.file = self.sock.makefile("rwb")
+
+  def send(self, request):
+    self.file.write((json.dumps(request) + "\n").encode())
+    self.file.flush()
+
+  def call(self, cmd, **args):
+    self.send({"cmd": cmd, **args})
+    line = self.file.readline()
+    return json.loads(line) if line else None
+
+  def closed(self):
+    try:
+      return self.file.readline() == b""
+    except OSError:
+      return True
+
+  def close(self):
+    self.sock.close()
+
+
+def stop():
+  # The bracket keeps pkill from matching the shell it runs in.
+  adb("shell", f"pkill -f '{MAIN[:-1]}[{MAIN[-1]}]'", check=False)
+
+
+def main():
+  dex = sys.argv[1] if len(sys.argv) > 1 else "build/omarchy-android-control.dex"
+  build = hashlib.sha256(open(dex, "rb").read()).hexdigest()[:12]
+  secret = secrets.token_hex(32)
+  port = None
+
+  try:
+    adb("push", dex, REMOTE)
+    stop()
+    adb("shell", f"read -r s; (printf '%s\\n' \"$s\" | CLASSPATH={REMOTE} nohup app_process / {MAIN} {build} >{LOG} 2>&1 &)",
+        input=secret + "\n")
+    port = int(adb("forward", "tcp:0", f"localabstract:{SOCKET}").strip())
+    if not started(port):
+      print(adb("shell", f"cat {LOG}", check=False))
+      sys.exit("the server did not start")
+    checks(port, build, secret)
+    if failures:
+      print(adb("shell", f"cat {LOG}", check=False))
+  finally:
+    stop()
+    if port:
+      adb("forward", "--remove", f"tcp:{port}", check=False)
+    adb("shell", f"rm -f {REMOTE} {LOG}", check=False)
+  sys.exit(1 if failures else 0)
+
+
+def started(port):
+  for _ in range(100):
+    try:
+      c = Connection(port)
+      c.send({"cmd": "hello", "nonce": "probe"})
+      answered = bool(c.file.readline())
+      c.close()
+      if answered:
+        return True
+    except OSError:
+      pass
+    time.sleep(0.1)
+  return False
+
+
+def changes(c, action):
+  """Runs action and reports whether the screen changed after it."""
+  mark = c.call("mark")["mark"]
+  reply = action()
+  settle = c.call("settle", since=mark, timeout=5000)
+  return reply, settle["ok"] and settle["changed"]
+
+
+def settings_tree(c):
+  """Reads Settings once it is showing and has stopped loading."""
+  tree = {}
+  for _ in range(20):
+    tree = c.call("tree")
+    if any(w.get("package") == "com.android.settings" for w in tree.get("windows", [])):
+      break
+    time.sleep(0.25)
+  c.call("settle", since=-1, first=0, quiet=1000, timeout=5000)  # since -1: wait for a second of stillness
+  return c.call("tree")
+
+
+def focused_field(c, polls=12):
+  for _ in range(polls):
+    field = next((n for n in c.call("tree").get("nodes", []) if "editable" in n["flags"] and "focused" in n["flags"]), None)
+    if field:
+      return field
+    time.sleep(0.25)
+  return None
+
+
+def text_entry(c):
+  """Types into Settings' search box, the one text field every Android here has without an app installed."""
+  c.call("key", name="HOME")
+  time.sleep(1)
+  adb("shell", "am start -S -W -a android.settings.SETTINGS")
+  tree = settings_tree(c)
+  search = next((n for n in tree.get("nodes", []) if "clickable" in n["flags"]
+                 and "search" in (n["id"] + " " + n["text"] + " " + n["desc"]).lower()), None)
+  if not search:
+    print("skip - text entry: no Settings search box found on this Android")
+    return
+  clicked = c.call("act", key=search["key"], action="click", box=search["bounds"])
+  field = focused_field(c, polls=20)
+  ok("pressing Settings search focuses its field", clicked["ok"] and field, clicked)
+  if not field:
+    return
+  typed = c.call("text", text="wifi")
+  field = focused_field(c)
+  ok("text types into the focused field", typed["ok"] and field and field["text"] == "wifi", (typed, field))
+  if field:
+    filled = c.call("act", key=field["key"], action="settext", text="bluetooth", box=field["bounds"])
+    ok("act settext fills a listed field", filled["ok"] and filled.get("text") == "bluetooth", filled)
+  c.call("key", name="BACK")
+  c.call("key", name="BACK")
+
+
+def checks(port, build, secret):
+  c = Connection(port)
+  ok("a command before hello is refused", c.call("info") is None)
+  c.close()
+
+  c = Connection(port)
+  c.call("hello", nonce="n1")
+  ok("a client without the secret is refused", c.call("auth", proof="0" * 64) is None)
+  c.close()
+
+  c = Connection(port)
+  try:
+    c.send({"cmd": "x" * 8192})
+  except OSError:
+    pass  # the server may hang up before the line is all sent
+  ok("an oversized line before auth closes the connection", c.closed())
+  c.close()
+
+  c = Connection(port)
+  nonce = secrets.token_hex(16)
+  hello = c.call("hello", nonce=nonce)
+  ok("the server proves the secret first", hmac.compare_digest(hello["proof"], proof(secret, "server", nonce)))
+  ok("the server names the build it was started as", hello["build"] == build)
+  ok("auth with the secret is accepted", (c.call("auth", proof=proof(secret, "client", hello["nonce"])) or {}).get("ok") is True)
+
+  info = c.call("info")
+  ok("info names the phone and its screen", info["ok"] and info["sdk"] >= 26 and info["width"] > 0, info)
+  width, height = info["width"], info["height"]
+
+  apps = c.call("apps")
+  ok("apps lists Settings", any(a["package"] == "com.android.settings" for a in apps.get("apps", [])), apps.get("error"))
+
+  c.call("key", name="HOME")
+  time.sleep(1)
+  _, changed = changes(c, lambda: adb("shell", "am start -S -W -a android.settings.SETTINGS"))
+  ok("settle sees an app open", changed)
+
+  tree = settings_tree(c)
+  ok("tree reads Settings", any(w.get("package") == "com.android.settings" for w in tree.get("windows", []))
+     and any(n.get("text") for n in tree.get("nodes", [])), tree.get("error"))
+
+  shot = c.call("screenshot", format="jpeg", scale=0.5)
+  ok("screenshot returns a JPEG", shot["ok"] and base64.b64decode(shot["data"])[:2] == b"\xff\xd8", shot.get("error"))
+
+  item = next((n for n in tree.get("nodes", []) if "clickable" in n["flags"] and n["bounds"][1] > height // 4), None)
+  if item:
+    moved, changed = changes(c, lambda: c.call("act", key=item["key"], action="click", box=[0, 0, 1, 1]))
+    ok("act refuses a control that is not where it was listed", not moved["ok"] and moved["kind"] == "gone" and not changed, moved)
+    reply, changed = changes(c, lambda: c.call("act", key=item["key"], action="click", box=item["bounds"]))
+    ok("act clicks a listed control", reply["ok"] and reply.get("done") and changed, reply)
+  else:
+    ok("act clicks a listed control", False, "Settings listed nothing clickable")
+
+  c.call("key", name="HOME")
+  time.sleep(1)
+  adb("shell", "am start -S -W -a android.settings.SETTINGS")
+  settings_tree(c)
+  reply, changed = changes(c, lambda: c.call("swipe", x1=width // 2, y1=height * 3 // 4, x2=width // 2, y2=height // 4, ms=300))
+  ok("swipe scrolls Settings", reply["ok"] and changed, reply)
+  reply, changed = changes(c, lambda: c.call("tap", x=width // 2, y=height // 2))
+  ok("tap opens what it lands on", reply["ok"] and changed, reply)
+
+  text_entry(c)
+
+  reply, changed = changes(c, lambda: c.call("key", name="HOME"))
+  ok("a key goes home", reply["ok"] and changed, reply)
+  unfocused = c.call("text", text="hello")
+  ok("text with no field focused fails", not unfocused["ok"] and "focus" in unfocused["error"], unfocused)
+
+  ok("a key name is checked without pressing it", c.call("key", name="ENTER", check=True)["ok"])
+  bad = c.call("key", name="NOPE")
+  ok("an unknown key is a usage error", not bad["ok"] and bad["kind"] == "usage", bad)
+  gone = c.call("act", key="no-such-control", action="click")
+  ok("a control that is not on screen is gone", not gone["ok"] and gone["kind"] == "gone", gone)
+  unknown = c.call("dance")
+  ok("an unknown command is a usage error", not unknown["ok"] and unknown["kind"] == "usage", unknown)
+  c.close()
+
+
+if __name__ == "__main__":
+  main()
