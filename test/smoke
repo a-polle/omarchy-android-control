@@ -128,7 +128,7 @@ def fresh_settings(c):
   """Opens Settings from scratch and reads it once it is showing and, where it ever is, still."""
   c.call("key", name="HOME")
   adb("shell", "am start -S -W -n com.android.settings/.Settings")
-  for _ in range(20):
+  for _ in range(60):
     tree = c.call("tree")
     if any(w.get("package") == "com.android.settings" for w in tree.get("windows", [])):
       still(c)  # Android 15's Settings is never still for long; waiting is the most there is
