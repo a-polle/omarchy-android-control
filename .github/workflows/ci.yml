@@ -76,3 +76,6 @@ jobs:
       - name: Emulator log
         if: failure()
         run: tail -n 80 emulator.log 2>/dev/null || echo "The emulator never started."
+      - name: Android log
+        if: failure()
+        run: timeout 30 adb logcat -d -t 200 2>/dev/null || echo "No Android log, as the emulator never came up."

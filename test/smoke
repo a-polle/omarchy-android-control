@@ -75,6 +75,7 @@ def main():
   build = hashlib.sha256(open(dex, "rb").read()).hexdigest()[:12]
   secret = secrets.token_hex(32)
   port = None
+  finished = False
 
   try:
     adb("push", dex, REMOTE)
@@ -86,9 +87,10 @@ def main():
       print(adb("shell", f"cat {LOG}", check=False))
       sys.exit("the server did not start")
     checks(port, build, secret)
-    if failures:
-      print(adb("shell", f"cat {LOG}", check=False))
+    finished = True
   finally:
+    if failures or not finished:
+      print("# the server's log:\n" + adb("shell", f"cat {LOG}", check=False))
     stop()
     if port:
       adb("forward", "--remove", f"tcp:{port}", check=False)
@@ -185,11 +187,14 @@ def ui_checks(c, height):
     if not row:
       return False, "Settings showed no row to press"
     moved = c.call("act", key=row["key"], action="click", box=[0, 0, 1, 1])
+    # The right bounds but other words: a recycled row showing something else.
+    changed = c.call("act", key=row["key"], action="click", box=row["bounds"], says="something else\x1f\x1f")
     # Refused before acting: the row it was asked to press is still on screen a moment later.
     still(c)
     stayed = any(n["key"] == row["key"] for n in c.call("tree").get("nodes", []))
-    return not moved["ok"] and moved["kind"] == "gone" and stayed, (moved, stayed)
-  attempt("act refuses a control that is not where it was listed, and leaves it alone", act_refuses)
+    refused = all(not r["ok"] and r["kind"] == "gone" for r in (moved, changed))
+    return refused and stayed, (moved, changed, stayed)
+  attempt("act refuses a control that moved or says something else, and leaves it alone", act_refuses)
 
   def act_clicks():
     tree = fresh_settings(c)
@@ -201,10 +206,16 @@ def ui_checks(c, height):
   attempt("act clicks a listed control, and the screen changes", act_clicks)
 
   def swipe_scrolls():
-    if not fresh_settings(c):
+    tree = fresh_settings(c)
+    if not tree:
       return False, "Settings did not open"
-    reply, changed = changes(c, lambda: c.call("swipe", x1=width // 2, y1=height * 3 // 4, x2=width // 2, y2=height // 4, ms=300))
-    return reply["ok"] and changed, reply
+    tops = {n["key"]: n["bounds"][1] for n in tree.get("nodes", []) if n.get("text")}
+    reply = c.call("swipe", x1=width // 2, y1=height * 3 // 4, x2=width // 2, y2=height // 4, ms=300)
+    still(c)
+    # Scrolled, not just changed: something listed before is now higher up, or gone off the top.
+    after = {n["key"]: n["bounds"][1] for n in c.call("tree").get("nodes", []) if n.get("text")}
+    moved_up = any(after[k] < top for k, top in tops.items() if k in after) or any(k not in after for k in tops)
+    return reply["ok"] and moved_up, reply
   attempt("swipe scrolls Settings", swipe_scrolls)
 
   def tap_opens():
@@ -298,8 +309,11 @@ def checks(port, build, secret):
   def goes_home():
     if not fresh_settings(c):
       return False, "Settings did not open"
-    reply, changed = changes(c, lambda: c.call("key", name="HOME"))
-    return reply["ok"] and changed, reply
+    reply = c.call("key", name="HOME")
+    still(c)
+    windows = c.call("tree").get("windows", [])
+    left = not any(w.get("package") == "com.android.settings" for w in windows)
+    return reply["ok"] and left, (reply, [w.get("package") for w in windows])
   attempt("a key goes home", goes_home)
   c.call("key", name="HOME")
   still(c)

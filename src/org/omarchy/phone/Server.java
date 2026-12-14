@@ -480,7 +480,11 @@ public final class Server {
 
   // KEYCODE_WAKEUP does nothing to a phone that is awake, so taps never land on a dark screen.
   private void wake() {
-    sendKey(KeyEvent.KEYCODE_WAKEUP, 0, true);
+    try {
+      sendKey(KeyEvent.KEYCODE_WAKEUP, 0, true);
+    } catch (IllegalStateException e) {
+      // An awake phone may decline it, and the input that follows says for itself whether it landed.
+    }
   }
 
   private JSONObject tap(JSONObject request) throws Exception {
@@ -521,8 +525,11 @@ public final class Server {
   private void touch(long down, long time, int action, float x, float y) {
     MotionEvent event = MotionEvent.obtain(down, time, action, x, y, 0);
     event.setSource(InputDevice.SOURCE_TOUCHSCREEN);
-    automation.injectInputEvent(event, true);
+    boolean taken = automation.injectInputEvent(event, true);
     event.recycle();
+    if (!taken) {
+      throw new IllegalStateException("Android did not take the touch");
+    }
   }
 
   // Keys go asynchronously: waiting on Home or Back means waiting out the transition it starts.
@@ -553,7 +560,9 @@ public final class Server {
     long now = SystemClock.uptimeMillis();
     for (int action : new int[] {KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP}) {
       KeyEvent event = new KeyEvent(now, now, action, code, 0, meta, KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_KEYBOARD);
-      automation.injectInputEvent(event, sync);
+      if (!automation.injectInputEvent(event, sync)) {
+        throw new IllegalStateException("Android did not take the key");
+      }
     }
   }
 
@@ -601,7 +610,9 @@ public final class Server {
       throw new IllegalStateException("The field would not take the text, and a keyboard cannot type it");
     }
     for (KeyEvent event : events) {
-      automation.injectInputEvent(event, true);
+      if (!automation.injectInputEvent(event, true)) {
+        throw new IllegalStateException("Android did not take the keys partway through; check the field before typing again");
+      }
     }
     return new JSONObject().put("via", "keys");
   }
