@@ -310,9 +310,13 @@ def checks(port, build, secret):
     if not fresh_settings(c):
       return False, "Settings did not open"
     reply = c.call("key", name="HOME")
-    still(c)
-    windows = c.call("tree").get("windows", [])
-    left = not any(w.get("package") == "com.android.settings" for w in windows)
+    # Keys go asynchronously, so Settings leaves a moment after the reply.
+    for _ in range(20):
+      windows = c.call("tree").get("windows", [])
+      left = not any(w.get("package") == "com.android.settings" for w in windows)
+      if left:
+        break
+      time.sleep(0.25)
     return reply["ok"] and left, (reply, [w.get("package") for w in windows])
   attempt("a key goes home", goes_home)
   c.call("key", name="HOME")
