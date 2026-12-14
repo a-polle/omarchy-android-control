@@ -144,7 +144,7 @@ def text_entry(c):
   """Types into Settings' search box, the one text field every Android here has without an app installed."""
   c.call("key", name="HOME")
   time.sleep(1)
-  adb("shell", "am start -S -W -a android.settings.SETTINGS")
+  adb("shell", "am start -S -W -n com.android.settings/.Settings")
   tree = settings_tree(c)
   search = next((n for n in tree.get("nodes", []) if "clickable" in n["flags"]
                  and "search" in (n["id"] + " " + n["text"] + " " + n["desc"]).lower()), None)
@@ -200,7 +200,7 @@ def checks(port, build, secret):
 
   c.call("key", name="HOME")
   time.sleep(1)
-  _, changed = changes(c, lambda: adb("shell", "am start -S -W -a android.settings.SETTINGS"))
+  _, changed = changes(c, lambda: adb("shell", "am start -S -W -n com.android.settings/.Settings"))
   ok("settle sees an app open", changed)
 
   tree = settings_tree(c)
@@ -212,8 +212,9 @@ def checks(port, build, secret):
 
   item = next((n for n in tree.get("nodes", []) if "clickable" in n["flags"] and n["bounds"][1] > height // 4), None)
   if item:
-    moved, changed = changes(c, lambda: c.call("act", key=item["key"], action="click", box=[0, 0, 1, 1]))
-    ok("act refuses a control that is not where it was listed", not moved["ok"] and moved["kind"] == "gone" and not changed, moved)
+    # Refused before acting: whether the screen moved meanwhile says nothing, as Settings may still be drawing.
+    moved = c.call("act", key=item["key"], action="click", box=[0, 0, 1, 1])
+    ok("act refuses a control that is not where it was listed", not moved["ok"] and moved["kind"] == "gone", moved)
     reply, changed = changes(c, lambda: c.call("act", key=item["key"], action="click", box=item["bounds"]))
     ok("act clicks a listed control", reply["ok"] and reply.get("done") and changed, reply)
   else:
@@ -221,7 +222,7 @@ def checks(port, build, secret):
 
   c.call("key", name="HOME")
   time.sleep(1)
-  adb("shell", "am start -S -W -a android.settings.SETTINGS")
+  adb("shell", "am start -S -W -n com.android.settings/.Settings")
   settings_tree(c)
   reply, changed = changes(c, lambda: c.call("swipe", x1=width // 2, y1=height * 3 // 4, x2=width // 2, y2=height // 4, ms=300))
   ok("swipe scrolls Settings", reply["ok"] and changed, reply)
