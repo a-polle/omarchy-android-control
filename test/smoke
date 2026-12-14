@@ -127,6 +127,8 @@ def still(c):
 def fresh_settings(c):
   """Opens Settings from scratch and reads it once it is showing and, where it ever is, still."""
   c.call("key", name="HOME")
+  # Settings' search is another package in the same task, which would come back on top of it.
+  adb("shell", "am force-stop com.google.android.settings.intelligence", check=False)
   adb("shell", "am start -S -W -n com.android.settings/.Settings")
   for _ in range(60):
     tree = c.call("tree")
@@ -161,7 +163,7 @@ def rows(tree, height):
           break
         titled.add(parent)
         parent = nodes[parent]["parent"]
-  return [n for i, n in enumerate(nodes) if i in titled and "clickable" in n["flags"]
+  return [n for i, n in enumerate(nodes) if i in titled and "clickable" in n["flags"] and "search" not in n["id"].lower()
           and height // 4 < (n["bounds"][1] + n["bounds"][3]) // 2 < height * 3 // 4]
 
 
