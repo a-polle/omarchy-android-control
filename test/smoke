@@ -232,6 +232,16 @@ def checks(port, build, secret):
 
   reply, changed = changes(c, lambda: c.call("key", name="HOME"))
   ok("a key goes home", reply["ok"] and changed, reply)
+  if info["sdk"] >= 31:  # older ones have no way to skip Android's own wait
+    adb("shell", "am start -S -W -a android.settings.SETTINGS")
+    c.sock.settimeout(30)  # so a slow one is timed rather than losing the connection
+    c.call("key", name="APP_SWITCH")
+    time.sleep(1)
+    start = time.monotonic()
+    reply = c.call("key", name="HOME")
+    took = time.monotonic() - start
+    ok("a key on the recent apps screen goes at once", reply["ok"] and took < 3, f"{took:.1f} s")
+    time.sleep(1)
   unfocused = c.call("text", text="hello")
   ok("text with no field focused fails", not unfocused["ok"] and "focus" in unfocused["error"], unfocused)
 

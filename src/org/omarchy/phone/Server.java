@@ -17,6 +17,7 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Base64;
 import android.view.InputDevice;
+import android.view.InputEvent;
 import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -479,7 +480,7 @@ public final class Server {
   }
 
   // KEYCODE_WAKEUP does nothing to a phone that is awake, so taps never land on a dark screen.
-  private void wake() {
+  private void wake() throws Exception {
     sendKey(KeyEvent.KEYCODE_WAKEUP, 0, true);
   }
 
@@ -518,10 +519,10 @@ public final class Server {
     return new JSONObject();
   }
 
-  private void touch(long down, long time, int action, float x, float y) {
+  private void touch(long down, long time, int action, float x, float y) throws Exception {
     MotionEvent event = MotionEvent.obtain(down, time, action, x, y, 0);
     event.setSource(InputDevice.SOURCE_TOUCHSCREEN);
-    automation.injectInputEvent(event, true);
+    inject(event, true);
     event.recycle();
   }
 
@@ -549,12 +550,24 @@ public final class Server {
     return new JSONObject().put("code", code);
   }
 
-  private void sendKey(int code, int meta, boolean sync) {
+  private void sendKey(int code, int meta, boolean sync) throws Exception {
     long now = SystemClock.uptimeMillis();
     for (int action : new int[] {KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP}) {
       KeyEvent event = new KeyEvent(now, now, action, code, 0, meta, KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_KEYBOARD);
-      automation.injectInputEvent(event, sync);
+      inject(event, sync);
     }
+  }
+
+  // Android waits up to 5 s around each press for window animations to end, which on the recent
+  // apps screen they never do. Since Android 12 a hidden call can leave that wait out.
+  private boolean inject(InputEvent event, boolean sync) throws Exception {
+    Method withoutWaiting;
+    try {
+      withoutWaiting = UiAutomation.class.getMethod("injectInputEvent", InputEvent.class, boolean.class, boolean.class);
+    } catch (NoSuchMethodException e) {
+      return automation.injectInputEvent(event, sync);
+    }
+    return (Boolean) withoutWaiting.invoke(automation, event, sync, false);
   }
 
   // Typed into the focused field by setting its text, which takes any character and
@@ -601,7 +614,7 @@ public final class Server {
       throw new IllegalStateException("The field would not take the text, and a keyboard cannot type it");
     }
     for (KeyEvent event : events) {
-      automation.injectInputEvent(event, true);
+      inject(event, true);
     }
     return new JSONObject().put("via", "keys");
   }
