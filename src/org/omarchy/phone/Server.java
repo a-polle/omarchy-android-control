@@ -33,6 +33,7 @@ import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -567,7 +568,15 @@ public final class Server {
     } catch (NoSuchMethodException e) {
       return automation.injectInputEvent(event, sync);
     }
-    return (Boolean) withoutWaiting.invoke(automation, event, sync, false);
+    try {
+      return (Boolean) withoutWaiting.invoke(automation, event, sync, false);
+    } catch (InvocationTargetException e) {
+      // The reply should carry the phone's own reason, not the wrapper's name.
+      if (e.getCause() instanceof Exception) {
+        throw (Exception) e.getCause();
+      }
+      throw e;
+    }
   }
 
   // Typed into the focused field by setting its text, which takes any character and
