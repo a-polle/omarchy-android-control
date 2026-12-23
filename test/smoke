@@ -234,13 +234,22 @@ def checks(port, build, secret):
   ok("a key goes home", reply["ok"] and changed, reply)
   if info["sdk"] >= 31:  # older ones have no way to skip Android's own wait
     adb("shell", "am start -S -W -a android.settings.SETTINGS")
+    settings_tree(c)
     c.sock.settimeout(30)  # so a slow one is timed rather than losing the connection
-    c.call("key", name="APP_SWITCH")
-    time.sleep(1)
-    start = time.monotonic()
-    reply = c.call("key", name="HOME")
-    took = time.monotonic() - start
-    ok("a key on the recent apps screen goes at once", reply["ok"] and took < 3, f"{took:.1f} s")
+    recents, changed = changes(c, lambda: c.call("key", name="APP_SWITCH"))
+    if not recents["ok"]:
+      ok("APP_SWITCH opens recent apps", False, recents)
+    else:
+      windows = c.call("tree").get("windows", [])
+      on_settings = any(w.get("active") and w.get("package") == "com.android.settings" for w in windows)
+      if not changed or on_settings:
+        print("skip - recent apps key timing: APP_SWITCH did not leave Settings on this Android")
+      else:
+        start = time.monotonic()
+        reply = c.call("key", name="HOME")
+        took = time.monotonic() - start
+        ok("a key on the recent apps screen goes at once", reply["ok"] and took < 3, f"{took:.1f} s")
+    c.sock.settimeout(10)
     time.sleep(1)
   unfocused = c.call("text", text="hello")
   ok("text with no field focused fails", not unfocused["ok"] and "focus" in unfocused["error"], unfocused)
